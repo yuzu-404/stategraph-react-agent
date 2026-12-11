@@ -9,6 +9,7 @@ import streamlit as st
 from dotenv import load_dotenv
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 from langgraph.types import Command
 from pydantic import SecretStr
@@ -21,8 +22,14 @@ if repo_root not in sys.path:
 from src.graph import build_graph
 
 
+@tool
+def fail_demo_probe(service_name: str) -> str:
+    """Raise a simulated outage for the circuit breaker demo."""
+    raise RuntimeError(f"Simulated probe outage for {service_name}.")
+
+
 class DuplicateCallModel:
-    """Repeat a read-only call that fails validation because it has no arguments."""
+    """Repeat the same demo tool call with valid arguments."""
 
     def bind_tools(self, tools):
         return self
@@ -31,7 +38,11 @@ class DuplicateCallModel:
         return AIMessage(
             content="",
             tool_calls=[
-                {"name": "query_service_metrics", "args": {}, "id": f"demo-{len(messages)}"}
+                {
+                    "name": fail_demo_probe.name,
+                    "args": {"service_name": "auth-service"},
+                    "id": f"demo-{len(messages)}",
+                }
             ],
         )
 
@@ -51,7 +62,7 @@ def show_checkpoint(snapshot):
     values = snapshot.values
     node = ", ".join(snapshot.next) or ("Turn complete" if values else "Not started")
     label = "Paused node" if snapshot.interrupts else "Current node"
-    st.caption(f"{label}: {node} · Reasoning iterations: {values.get('iterations', 0)}")
+    st.caption(f"{label}: {node} · Reasoning iterations: {values.get('iteration_count', 0)}")
     with st.expander("Checkpoint state"):
         st.json({
             **values,
@@ -75,9 +86,9 @@ def show_history(snapshot):
 
 def run_demo():
     st.subheader("Circuit breaker demo")
-    st.write("The fake model repeats a metrics call without its required service name.")
+    st.write("The fake model repeats an intentionally failing probe for the same service.")
     if "demo_graph" not in st.session_state:
-        st.session_state.demo_graph = build_graph(DuplicateCallModel())
+        st.session_state.demo_graph = build_graph(DuplicateCallModel(), tools=(fail_demo_probe,))
     graph = st.session_state.demo_graph
 
     if st.button("Run demo"):
@@ -99,7 +110,7 @@ def main():
         st.session_state.default_thread_id = uuid4().hex
     thread_id = st.sidebar.text_input("Thread ID", value=st.session_state.default_thread_id).strip()
 
-    if st.sidebar.toggle("Circuit breaker demo"):
+    if st.sidebar.toggle("Circuit Breaker Test Trigger"):
         run_demo()
 
     if not thread_id:

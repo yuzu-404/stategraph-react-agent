@@ -16,8 +16,8 @@ class ApprovalTicket(TypedDict):
 
 class AgentState(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], add_messages]
-    iterations: int
-    executed_tool_fingerprints: list[str]
+    iteration_count: int
+    executed_tool_hashes: list[str]
     pending_approval: ApprovalTicket | None
     approval_status: ApprovalStatus | None
     remaining_calls: list[ToolCall]

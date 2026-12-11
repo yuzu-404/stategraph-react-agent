@@ -82,26 +82,45 @@ verification results. Stop after Step 2.
 
 No issues were found in the four assignment checks. No source or test files changed.
 
-### Step 3 follow-up — Pylance
+### Step 3 follow-up — Pylance findings
 
-The Problems panel reported no errors in either file when queried, but source
-review found direct indexing into the partial `AgentState` (the pattern flagged
-by `reportTypedDictNotRequiredAccess`) and indexing into a pending approval that
-could be `None` (the pattern flagged by `reportOptionalSubscript`).
+1. **Optional state fields were indexed directly.** Pylance flagged
+   reads like `state["messages"]` because `AgentState` allows keys to
+   be missing. I changed the code to read and check the value before
+   indexing it, and added explicit checks for required node inputs.
 
-- [src/circuit_breaker.py](src/circuit_breaker.py) now reads messages once
-  with `state.get("messages")` and checks the local before indexing.
-- [src/graph.py](src/graph.py) now checks required node inputs explicitly
-  instead of defaulting a missing iteration count, tool queue, or fingerprint
-  history. Optional routing markers are read with `get`. A missing approval
-  ticket rejects the call without interrupting, and updates remain partial.
-  No diagnostic settings or suppressions changed.
+2. **The approval ticket could be `None`.** The graph accessed ticket
+   fields without first confirming the ticket existed. I added a guard
+   so a missing ticket stops the call before prompting or executing.
 
-The Problems panel showed no errors after the edit. All four modules imported.
-The fake-model safe call returned `latency_ms=42` and completed at iteration 2.
-The sensitive call paused before execution at iteration 1; approval on the same
-thread returned `scale:api:3` and completed at iteration 2. Rejection ended
-without execution, and a missing ticket was rejected without an interrupt.
+After the fixes, the VS Code Problems panel was clear. The safe-call,
+approval, rejection, and missing-ticket smoke checks passed.
+
+**Before and after (excerpts from the Step 3 fixes):**
+
+```python
+# Before: indexed an optional AgentState key.
+if not state.get("messages") or not isinstance(state["messages"][-1], HumanMessage):
+
+# After: narrowed the local value before indexing the list.
+messages = state.get("messages")
+if not messages or not isinstance(messages[-1], HumanMessage):
+```
+
+```python
+# Before: the ticket could be None when its fields were read.
+ticket = state["pending_approval"]
+decision = interrupt(ticket)
+
+# After: checked for a ticket before interrupting or reading its fields.
+ticket = state.get("pending_approval")
+if ticket is None:
+    return {"approval_status": "REJECTED", "error": "No pending approval. Tool calls canceled."}
+decision = interrupt(ticket)
+```
+
+The final conformance pass moved the denial message and batch cancellation
+to `abort_recovery`; the approval gate still rejects a missing ticket.
 
 ## Step 4 — Streamlit interface
 

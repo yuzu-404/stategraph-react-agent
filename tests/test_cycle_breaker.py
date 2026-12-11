@@ -29,8 +29,8 @@ def test_distinct_tool_failures_stop_at_six_iterations(fake_model, config):
     snapshot = graph.get_state(config)
     state = snapshot.values
     assert snapshot.next == ()
-    assert model_calls == state["iterations"] == 6
-    assert len(set(state["executed_tool_fingerprints"])) == 6
+    assert model_calls == state["iteration_count"] == 6
+    assert len(set(state["executed_tool_hashes"])) == 6
     replies = [message for message in state["messages"] if isinstance(message, ToolMessage)]
     assert len(replies) == 6
     assert all(reply.status == "error" and str(reply.content).startswith("Tool failed:") for reply in replies)
@@ -60,7 +60,7 @@ def test_reordered_arguments_route_duplicate_to_error_node(fake_model, config):
     assert "error_node" in updates[-1]
     snapshot = graph.get_state(config)
     assert snapshot.next == ()
-    assert snapshot.values["executed_tool_fingerprints"] == [expected]
+    assert snapshot.values["executed_tool_hashes"] == [expected]
     replies = [m for m in snapshot.values["messages"] if isinstance(m, ToolMessage)]
     assert [(m.tool_call_id, m.status) for m in replies] == [
         ("original", "success"), ("duplicate", "error"),

@@ -1,9 +1,11 @@
 """Build a checkpointed ReAct graph with per-call human approval."""
 
 import json
+from functools import partial
 from typing import Any
 
 from langchain_core.messages import AIMessage, ToolCall, ToolMessage
+from langchain_core.tools import BaseTool
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
@@ -18,13 +20,10 @@ from .circuit_breaker import (
 from .state import AgentState
 from .tools import TOOLS
 
-TOOLS_BY_NAME = {tool.name: tool for tool in TOOLS}
-
-
-def circuit_breaker_node(state: AgentState) -> AgentState:
+def circuit_breaker_node(state: AgentState, *, tools_by_name: dict[str, BaseTool]) -> AgentState:
     """Check the next call for repetition and prepare approval if needed."""
     calls = state.get("remaining_calls")
-    executed = state.get("executed_tool_fingerprints")
+    executed = state.get("executed_tool_hashes")
     if not calls or executed is None:
         return {"error": "Cannot check a tool call: missing call queue or fingerprint history."}
     call = calls[0]
@@ -32,7 +31,7 @@ def circuit_breaker_node(state: AgentState) -> AgentState:
     if is_consecutive_duplicate(fingerprint, executed):
         return {"error": f"Stopped: consecutive duplicate tool call ({call['name']})."}
 
-    tool = TOOLS_BY_NAME.get(call["name"])
+    tool = tools_by_name.get(call["name"])
     metadata = tool.metadata or {} if tool is not None else {}
     if metadata.get("is_sensitive"):
         return {
@@ -52,14 +51,11 @@ def human_approval_gate(state: AgentState) -> AgentState:
     """Pause for a decision; only the exact APPROVED value grants approval."""
     ticket = state.get("pending_approval")
     if ticket is None:
-        return {"approval_status": "REJECTED", "error": "No pending approval. Tool calls canceled."}
+        return {"approval_status": "REJECTED"}
     decision = interrupt(ticket)
     if decision == "APPROVED":
         return {"approval_status": "APPROVED"}
-    return {
-        "approval_status": "REJECTED",
-        "error": f"Approval denied for {ticket['tool_name']}. Remaining tool calls canceled.",
-    }
+    return {"approval_status": "REJECTED"}
 
 
 def _tool_message(call: ToolCall, content: str, *, failed: bool = False) -> ToolMessage:
@@ -71,14 +67,14 @@ def _tool_message(call: ToolCall, content: str, *, failed: bool = False) -> Tool
     )
 
 
-def tool_executor_node(state: AgentState) -> AgentState:
+def tool_executor_node(state: AgentState, *, tools_by_name: dict[str, BaseTool]) -> AgentState:
     """Execute one call and append its matching tool response."""
     calls = state.get("remaining_calls")
-    executed = state.get("executed_tool_fingerprints")
+    executed = state.get("executed_tool_hashes")
     if not calls or executed is None:
         return {"error": "Cannot execute a tool call: missing call queue or fingerprint history."}
     call, *remaining = calls
-    tool = TOOLS_BY_NAME.get(call["name"])
+    tool = tools_by_name.get(call["name"])
     if tool is None:
         message = _tool_message(call, f"Unknown tool: {call['name']}.", failed=True)
     else:
@@ -92,7 +88,7 @@ def tool_executor_node(state: AgentState) -> AgentState:
         "messages": [message],
         "remaining_calls": remaining,
         "pending_approval": None,
-        "executed_tool_fingerprints": [
+        "executed_tool_hashes": [
             *executed,
             fingerprint_tool_call(call["name"], call["args"]),
         ],
@@ -104,18 +100,33 @@ def error_node(state: AgentState) -> AgentState:
     reason = state.get("error")
     if reason is None:
         raise RuntimeError("The error node requires a reason.")
+    return _cancel_calls(state, reason)
+
+
+def abort_recovery(state: AgentState) -> AgentState:
+    """Record the approval denial, cancel the batch, and end the turn."""
+    ticket = state.get("pending_approval")
+    if ticket is None:
+        reason = "No pending approval. Tool calls canceled."
+    else:
+        reason = f"Approval denied for {ticket['tool_name']}. Remaining tool calls canceled."
+    return _cancel_calls(state, reason)
+
+
+def _cancel_calls(state: AgentState, reason: str) -> AgentState:
     messages = [
         _tool_message(call, f"Not executed. {reason}", failed=True)
         for call in state.get("remaining_calls", [])
     ]
     return {
+        "error": reason,
         "messages": [*messages, AIMessage(content=reason)],
         "remaining_calls": [],
         "pending_approval": None,
     }
 
 
-def build_graph(model: Any = None):
+def build_graph(model: Any = None, *, tools: tuple[BaseTool, ...] = TOOLS):
     """Compile the graph. Invoke it with a config containing configurable.thread_id.
 
     Pass a model with bind_tools() and invoke() to run without OpenAI credentials.
@@ -124,10 +135,11 @@ def build_graph(model: Any = None):
     """
     if model is None:
         model = ChatOpenAI(model="gpt-4o-mini")
-    bound_model = model.bind_tools(TOOLS)
+    bound_model = model.bind_tools(tools)
+    tools_by_name = {tool.name: tool for tool in tools}
 
     def agent_node(state: AgentState) -> AgentState:
-        iterations = state.get("iterations")
+        iterations = state.get("iteration_count")
         messages = state.get("messages")
         if iterations is None or not messages:
             return {"error": "Cannot reason: missing iteration count or conversation history."}
@@ -136,7 +148,7 @@ def build_graph(model: Any = None):
         response = bound_model.invoke(messages)
         return {
             "messages": [response],
-            "iterations": iterations + 1,
+            "iteration_count": iterations + 1,
             "remaining_calls": list(response.tool_calls),
         }
 
@@ -158,10 +170,11 @@ def build_graph(model: Any = None):
     graph = StateGraph(AgentState)
     graph.add_node("start_turn", start_turn)
     graph.add_node("agent_node", agent_node)
-    graph.add_node("circuit_breaker_node", circuit_breaker_node)
+    graph.add_node("circuit_breaker_node", partial(circuit_breaker_node, tools_by_name=tools_by_name))
     graph.add_node("human_approval_gate", human_approval_gate)
-    graph.add_node("tool_executor_node", tool_executor_node)
+    graph.add_node("tool_executor_node", partial(tool_executor_node, tools_by_name=tools_by_name))
     graph.add_node("error_node", error_node)
+    graph.add_node("abort_recovery", abort_recovery)
 
     graph.add_edge(START, "start_turn")
     graph.add_conditional_edges(
@@ -175,8 +188,8 @@ def build_graph(model: Any = None):
     )
     graph.add_conditional_edges(
         "human_approval_gate",
-        lambda state: "tool_executor_node" if state.get("approval_status") == "APPROVED" else "error_node",
-        ["tool_executor_node", "error_node"],
+        lambda state: "tool_executor_node" if state.get("approval_status") == "APPROVED" else "abort_recovery",
+        ["tool_executor_node", "abort_recovery"],
     )
     graph.add_conditional_edges(
         "tool_executor_node",
@@ -184,4 +197,5 @@ def build_graph(model: Any = None):
         ["error_node", "circuit_breaker_node", "agent_node"],
     )
     graph.add_edge("error_node", END)
+    graph.add_edge("abort_recovery", END)
     return graph.compile(checkpointer=InMemorySaver())

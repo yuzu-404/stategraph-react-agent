@@ -46,8 +46,8 @@ def test_sensitive_call_pauses_before_execution(start_sensitive, config):
         "arguments": {"service_name": "api", "replica_count": 3},
         "risk_classification": "sensitive",
     }
-    assert paused.values["iterations"] == 1
-    assert paused.values["executed_tool_fingerprints"] == []
+    assert paused.values["iteration_count"] == 1
+    assert paused.values["executed_tool_hashes"] == []
     assert not any(isinstance(message, ToolMessage) for message in paused.values["messages"])
 
 
@@ -57,7 +57,7 @@ def test_approval_resumes_same_thread_and_returns_receipt(start_sensitive, confi
     result = graph.invoke(Command(resume="APPROVED"), config)
     reply, final = result["messages"][-2:]
     assert result["approval_status"] == "APPROVED"
-    assert result["iterations"] == 2
+    assert result["iteration_count"] == 2
     assert isinstance(reply, ToolMessage)
     assert reply.tool_call_id == "scale" and reply.status == "success"
     assert json.loads(reply.content)["receipt"] == "scale:api:3"
@@ -71,14 +71,15 @@ def test_rejection_cancels_pending_batch_and_ends(start_sensitive, config):
     graph = start_sensitive(batch=True)
     assert graph.get_state(config).next == ("human_approval_gate",)
     updates = list(graph.stream(Command(resume="REJECTED"), config, stream_mode="updates"))
-    assert [node for update in updates for node in update] == ["human_approval_gate", "error_node"]
+    assert [node for update in updates for node in update] == ["human_approval_gate", "abort_recovery"]
     finished = graph.get_state(config)
     state = finished.values
     assert state["approval_status"] == "REJECTED"
+    assert state["error"] == "Approval denied for scale_kubernetes_cluster. Remaining tool calls canceled."
     assert state["pending_approval"] is None
     assert state["remaining_calls"] == []
-    assert state["executed_tool_fingerprints"] == []
-    assert state["iterations"] == 1
+    assert state["executed_tool_hashes"] == []
+    assert state["iteration_count"] == 1
     replies = [m for m in state["messages"] if isinstance(m, ToolMessage)]
     assert [(m.tool_call_id, m.status) for m in replies] == [("scale", "error"), ("wire", "error")]
     assert "Approval denied" in state["messages"][-1].content

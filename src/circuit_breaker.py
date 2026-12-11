@@ -29,8 +29,8 @@ def start_turn(state: AgentState) -> AgentState:
     if not messages or not isinstance(messages[-1], HumanMessage):
         return {"error": "Start a new turn with a user message."}
     return {
-        "iterations": 0,
-        "executed_tool_fingerprints": [],
+        "iteration_count": 0,
+        "executed_tool_hashes": [],
         "pending_approval": None,
         "approval_status": None,
         "remaining_calls": [],

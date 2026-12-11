@@ -29,7 +29,7 @@ def test_safe_tool_runs_without_approval(fake_model, config):
     snapshot = graph.get_state(config)
     assert snapshot.next == ()
     assert not snapshot.interrupts
-    assert snapshot.values["iterations"] == 2
+    assert snapshot.values["iteration_count"] == 2
     assert snapshot.values["messages"][-1].content == "Metrics received."
 
 
@@ -47,4 +47,4 @@ def test_follow_up_recalls_name_from_checkpoint(fake_model, config):
     graph.invoke({"messages": [HumanMessage(content="My name is Riley")]}, config)
     result = graph.invoke({"messages": [HumanMessage(content="What is my name?")]}, config)
     assert result["messages"][-1].content == "Riley"
-    assert result["iterations"] == 1
+    assert result["iteration_count"] == 1
