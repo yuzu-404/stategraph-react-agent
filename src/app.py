@@ -1,6 +1,8 @@
 """Streamlit interface for the checkpointed ReAct agent."""
 
 import os
+import sys
+from pathlib import Path
 from uuid import uuid4
 
 import streamlit as st
@@ -11,6 +13,10 @@ from langchain_openai import ChatOpenAI
 from langgraph.types import Command
 from pydantic import SecretStr
 from streamlit.errors import StreamlitSecretNotFoundError
+
+repo_root = str(Path(__file__).resolve().parents[1])
+if repo_root not in sys.path:
+    sys.path.insert(0, repo_root)
 
 from src.graph import build_graph
 
